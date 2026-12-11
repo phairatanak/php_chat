@@ -7,159 +7,82 @@ import { conversationsApi, usersApi } from "@/lib/api";
 
 interface NewChatModalProps {
   isOpen: boolean;
-  initialMode?: "private" | "group";
+  currentUserId: string;
   onClose: () => void;
   onCreated: (conversation: Conversation) => void;
 }
 
-const FALLBACK_USERS: User[] = [
-  {
-    id: "u_maya",
-    name: "Maya Lin",
-    username: "@mayalin",
-    avatar: "https://i.pravatar.cc/150?img=32",
-    status: "online",
-  },
-  {
-    id: "u_alex",
-    name: "Alex Rivera",
-    username: "@arivera",
-    avatar: "https://i.pravatar.cc/150?img=12",
-    status: "online",
-  },
-  {
-    id: "u_sara",
-    name: "Sara Chen",
-    username: "@sarachen",
-    initials: "SC",
-    status: "offline",
-  },
-];
-
 export default function NewChatModal({
   isOpen,
-  initialMode = "private",
+  currentUserId,
   onClose,
   onCreated,
 }: NewChatModalProps) {
-  const [mode, setMode] = useState<"private" | "group">(initialMode);
+  const [mode, setMode] = useState<"private" | "group">("private");
   const [query, setQuery] = useState("");
-  const [users, setUsers] = useState<User[]>(FALLBACK_USERS);
+  const [users, setUsers] = useState<User[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [groupTitle, setGroupTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    setMode(initialMode);
-  }, [initialMode]);
+  const [pageNumber, setPageNumber] = useState(1);
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [searchError, setSearchError] = useState("");
+  const [createError, setCreateError] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
 
-    async function fetchUsers() {
-      try {
-        const list = await usersApi.search(query);
-        if (active && Array.isArray(list)) {
-          setUsers(list);
-        }
-      } catch {
-        if (!active) return;
-        const q = query.trim().toLowerCase();
-        setUsers(
-          q
-            ? FALLBACK_USERS.filter(
-                (u) =>
-                  u.name.toLowerCase().includes(q) ||
-                  u.username.toLowerCase().includes(q)
-              )
-            : FALLBACK_USERS
-        );
-      }
-    }
+    void usersApi.search(query, pageNumber).then(({ items, nextPage }) => {
+      if (!active) return;
+      const otherUsers = items.filter((user) => user.id !== currentUserId);
+      setUsers((previous) => pageNumber === 1 ? otherUsers : [
+        ...previous, ...otherUsers.filter((user) => !previous.some((item) => item.id === user.id)),
+      ]);
+      setNextPage(nextPage);
+      setSearchError("");
+    }).catch((error: Error) => {
+      if (active) setSearchError(error.message || "Could not load users.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
 
-    fetchUsers();
-    return () => {
-      active = false;
-    };
-  }, [isOpen, query]);
-
-  if (!isOpen) return null;
+    return () => { active = false; };
+  }, [currentUserId, isOpen, pageNumber, query]);
 
   const toggleMember = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    setSelectedIds((previous) =>
+      previous.includes(id) ? previous.filter((item) => item !== id) : [...previous, id]
     );
   };
 
-  const handleStartPrivate = async (user: User) => {
+  async function createConversation(create: () => Promise<Conversation>) {
+    if (submitting) return;
     setSubmitting(true);
+    setCreateError("");
     try {
-      const created = await conversationsApi.createPrivate(user.id);
-      onCreated(created);
-      onClose();
-    } catch {
-      const fallbackConv: Conversation = {
-        id: `c_priv_${Date.now()}`,
-        type: "private",
-        title: user.name,
-        subtitle: user.status === "online" ? "Online now" : "Offline",
-        avatar: user.avatar,
-        initials: user.initials ?? user.name.slice(0, 2).toUpperCase(),
-        status: user.status,
-        lastMessage: "Started a private conversation",
-        lastMessageTime: "Now",
-        unreadCount: 0,
-      };
-      onCreated(fallbackConv);
-      onClose();
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleCreateGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!groupTitle.trim() || selectedIds.length === 0) return;
-
-    setSubmitting(true);
-    try {
-      const created = await conversationsApi.createGroup({
-        title: groupTitle.trim(),
-        memberIds: selectedIds,
-      });
-      onCreated(created);
+      onCreated(await create());
       setGroupTitle("");
       setSelectedIds([]);
       onClose();
-    } catch {
-      const initials = groupTitle
-        .trim()
-        .split(/\s+/)
-        .map((w) => w[0])
-        .join("")
-        .slice(0, 2)
-        .toUpperCase();
-
-      const fallbackGroup: Conversation = {
-        id: `c_grp_${Date.now()}`,
-        type: "group",
-        title: groupTitle.trim(),
-        subtitle: `${selectedIds.length + 1} members`,
-        initials: initials || "GP",
-        status: "online",
-        lastMessage: "Group created",
-        lastMessageTime: "Now",
-        unreadCount: 0,
-      };
-      onCreated(fallbackGroup);
-      setGroupTitle("");
-      setSelectedIds([]);
-      onClose();
+    } catch (error) {
+      setCreateError(error instanceof Error ? error.message : "Could not create the conversation.");
     } finally {
       setSubmitting(false);
     }
-  };
+  }
+
+  function handleCreateGroup(event: React.FormEvent) {
+    event.preventDefault();
+    if (!groupTitle.trim() || !selectedIds.length) return;
+    void createConversation(() => conversationsApi.createGroup({
+      title: groupTitle.trim(), memberIds: selectedIds,
+    }, currentUserId));
+  }
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -222,7 +145,14 @@ export default function NewChatModal({
             <input
               type="text"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPageNumber(1);
+                setUsers([]);
+                setNextPage(null);
+                setLoading(true);
+                setSearchError("");
+              }}
               placeholder="Search users by name or @username..."
               className="w-full rounded-lg bg-slate-100 dark:bg-slate-800 pl-8 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
             />
@@ -260,7 +190,7 @@ export default function NewChatModal({
                     <button
                       type="button"
                       disabled={submitting}
-                      onClick={() => handleStartPrivate(user)}
+                      onClick={() => createConversation(() => conversationsApi.createPrivate(user.id, currentUserId))}
                       className="px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-[#4338CA] dark:text-indigo-300 text-xs font-medium hover:bg-indigo-100 transition cursor-pointer"
                     >
                       Chat
@@ -277,6 +207,17 @@ export default function NewChatModal({
               );
             })}
           </div>
+
+          {loading && <p role="status" className="text-xs">Loading users…</p>}
+          {searchError && <p role="alert" className="text-xs text-rose-600">{searchError}</p>}
+          {createError && <p role="alert" className="text-xs text-rose-600">{createError}</p>}
+          {!loading && !searchError && !users.length && <p className="text-xs">No users found.</p>}
+          {nextPage && (
+            <button type="button" disabled={loading} className="text-xs text-indigo-600" onClick={() => {
+              setLoading(true);
+              setPageNumber(nextPage);
+            }}>Load more users</button>
+          )}
 
           {mode === "group" && (
             <button

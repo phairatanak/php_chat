@@ -12,164 +12,140 @@ import {
   Check,
   Save,
 } from "lucide-react";
-import { CURRENT_USER } from "@/data/mockChat";
-import { User } from "@/types/chat";
-import { usersApi } from "@/lib/api";
+import { ApiError, API_BASE_URL, authStorage, usersApi } from "@/lib/api";
 
-export const PROFILE_STORAGE_KEY = "chatme_profile_user";
+const PROFILE_STORAGE_KEY = "chatme_profile_user";
+
+function displayAvatar(avatar?: string) {
+  return avatar?.startsWith("/storage/") ? new URL(avatar, API_BASE_URL).href : avatar;
+}
 
 export default function ProfilePage() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [user, setUser] = useState<User>({
-    ...CURRENT_USER,
-    email: CURRENT_USER.email ?? "alex.rivera@gmail.com",
-  });
-  const [name, setName] = useState(CURRENT_USER.name);
-  const [username, setUsername] = useState(CURRENT_USER.username);
-  const [email, setEmail] = useState(
-    CURRENT_USER.email ?? "alex.rivera@gmail.com"
-  );
-  const [avatarPreview, setAvatarPreview] = useState(
-    CURRENT_USER.avatar ?? ""
-  );
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [name, setName] = useState("");
+  const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
+  const [savedAvatar, setSavedAvatar] = useState<string>();
+  const [photo, setPhoto] = useState<{ file: File; url: string } | null>(null);
+  const avatarPreview = photo?.url ?? displayAvatar(savedAvatar);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string[]>>({});
   const [saving, setSaving] = useState(false);
   const [savedBanner, setSavedBanner] = useState("");
   const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    if (!photo) return;
+    return () => URL.revokeObjectURL(photo.url);
+  }, [photo]);
 
   useEffect(() => {
     let active = true;
 
     async function loadProfile() {
-      if (typeof window !== "undefined") {
-        const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw) as User;
-            if (active) {
-              setUser(parsed);
-              setName(parsed.name ?? "");
-              setUsername(parsed.username ?? "");
-              setEmail(parsed.email ?? "");
-              setAvatarPreview(parsed.avatar ?? "");
-            }
-          } catch {
-            // Ignore invalid stored JSON
-          }
-        }
+      if (!authStorage.getToken()) {
+        router.replace("/login");
+        return;
       }
 
       try {
-        const me = await usersApi.getMe();
-        if (!active || !me) return;
-        setUser(me);
-        setName(me.name ?? "");
-        setUsername(me.username ?? "");
-        if (me.email) setEmail(me.email);
-        if (me.avatar) setAvatarPreview(me.avatar);
-      } catch {
-        // Keep local/mock profile while backend is offline
+        const profile = await usersApi.getMe();
+        if (!active) return;
+        setName(profile.name);
+        setUsername(profile.username);
+        setEmail(profile.email ?? "");
+        setSavedAvatar(profile.avatar);
+        setReady(true);
+      } catch (error) {
+        if (!active) return;
+        if (error instanceof ApiError && error.status === 401) {
+          authStorage.clearToken();
+          router.replace("/login");
+          return;
+        }
+        setError(error instanceof Error ? error.message : "Could not load your profile.");
       }
     }
 
-    loadProfile();
+    void loadProfile();
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
 
-    if (!file.type.startsWith("image/")) {
-      setError("Please select a valid image file (JPG, PNG, WEBP, GIF).");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 2 * 1024 * 1024) {
+      setFieldErrors((previous) => ({ ...previous, avatar: ["Select a JPG, PNG, or WebP image up to 2 MB."] }));
       return;
     }
 
-    setError("");
-    setSelectedFile(file);
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setAvatarPreview(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+    setFieldErrors((previous) => ({ ...previous, avatar: [] }));
     setError("");
     setSavedBanner("");
+    setPhoto({ file, url: URL.createObjectURL(file) });
+  };
 
-    const trimmedName = name.trim();
-    const rawHandle = username.trim().replace(/^@+/, "");
-    const cleanUsername = `@${rawHandle}`;
-    const trimmedEmail = email.trim();
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving) return;
 
-    if (!trimmedName || !rawHandle || !trimmedEmail) {
-      setError("Please fill out your full name, username, and Gmail account.");
-      return;
-    }
-
+    setError("");
+    setFieldErrors({});
+    setSavedBanner("");
     setSaving(true);
-
-    let updatedUser: User = {
-      ...user,
-      name: trimmedName,
-      username: cleanUsername,
-      email: trimmedEmail,
-      avatar: avatarPreview || user.avatar,
-      initials: trimmedName.slice(0, 2).toUpperCase(),
-    };
+    let profileSaved = false;
 
     try {
-      if (selectedFile) {
-        const uploaded = await usersApi.uploadAvatar(selectedFile);
-        if (uploaded?.avatar) {
-          updatedUser = {
-            ...updatedUser,
-            ...uploaded,
-            avatar: uploaded.avatar,
-          };
-          setAvatarPreview(uploaded.avatar);
-        }
-      }
-
-      const saved = await usersApi.updateMe({
-        name: trimmedName,
-        username: cleanUsername,
-        email: trimmedEmail,
-        avatar: updatedUser.avatar,
+      const profile = await usersApi.updateMe({
+        name: name.trim(),
+        username: username.trim().replace(/^@+/, ""),
+        email: email.trim(),
       });
+      profileSaved = true;
+      setName(profile.name);
+      setUsername(profile.username);
+      setEmail(profile.email ?? "");
+      setSavedAvatar(profile.avatar);
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
 
-      if (saved) {
-        updatedUser = {
-          ...updatedUser,
-          ...saved,
-          email: saved.email ?? trimmedEmail,
-          avatar: saved.avatar ?? updatedUser.avatar,
-        };
-      }
-    } catch {
-      // Keep local updates when backend is offline
-    } finally {
-      setUser(updatedUser);
-      setUsername(updatedUser.username);
-      setSelectedFile(null);
-
-      if (typeof window !== "undefined") {
-        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(updatedUser));
+      if (photo) {
+        const uploaded = await usersApi.uploadAvatar(photo.file);
+        setSavedAvatar(uploaded.avatar);
+        setPhoto(null);
+        localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(uploaded));
       }
 
       setSavedBanner("Profile changes saved.");
+    } catch (error) {
+      if (profileSaved) setSavedBanner("Name, username, and email saved.");
+      if (error instanceof ApiError) {
+        setFieldErrors(error.fieldErrors);
+        if (error.status === 401) {
+          authStorage.clearToken();
+          router.replace("/login");
+        }
+      }
+      const detail = error instanceof Error ? error.message : "Please try again.";
+      setError(profileSaved ? `Avatar upload failed. ${detail}` : `Profile update failed. ${detail}`);
+    } finally {
       setSaving(false);
     }
   };
+
+  if (!ready) {
+    return (
+      <main className="flex min-h-screen items-center justify-center p-6 text-sm">
+        {error ? <p role="alert">{error}</p> : <p role="status">Loading profile…</p>}
+      </main>
+    );
+  }
+
 
   return (
     <div className="min-h-screen w-full bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -195,7 +171,7 @@ export default function ProfilePage() {
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="h-28 bg-gradient-to-r from-[#3730A3] via-[#4338CA] to-[#2563EB]" />
 
-          <form onSubmit={handleSubmit} className="px-6 pb-6">
+          <form noValidate onSubmit={handleSubmit} className="px-6 pb-6">
             <div className="-mt-12 mb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
               <div className="relative w-fit">
                 {avatarPreview ? (
@@ -212,6 +188,7 @@ export default function ProfilePage() {
 
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={() => fileInputRef.current?.click()}
                   aria-label="Upload profile picture"
                   title="Change profile picture"
@@ -223,7 +200,8 @@ export default function ProfilePage() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*"
+                  accept="image/jpeg,image/png,image/webp"
+                  disabled={saving}
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -231,12 +209,15 @@ export default function ProfilePage() {
 
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                disabled={saving}
+                  onClick={() => fileInputRef.current?.click()}
                 className="self-start sm:self-auto px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer"
               >
                 Upload profile picture
               </button>
             </div>
+
+            <FieldError name="avatar" errors={fieldErrors} />
 
             <div className="mb-5">
               <h1 className="text-xl font-bold tracking-tight">
@@ -248,13 +229,13 @@ export default function ProfilePage() {
             </div>
 
             {error && (
-              <div className="mb-4 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300">
+              <div role="alert" className="mb-4 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 px-3.5 py-2.5 text-xs text-rose-600 dark:text-rose-300">
                 {error}
               </div>
             )}
 
             {savedBanner && (
-              <div className="mb-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+              <div role="status" className="mb-4 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{savedBanner}</span>
               </div>
@@ -272,6 +253,9 @@ export default function ProfilePage() {
                   <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     id="profile-name"
+                    disabled={saving}
+                    aria-invalid={Boolean(fieldErrors.name?.length)}
+                    aria-describedby={fieldErrors.name?.length ? "name-error" : undefined}
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -279,6 +263,7 @@ export default function ProfilePage() {
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm focus:bg-white dark:focus:bg-slate-800 focus:border-[#4338CA] focus:outline-none focus:ring-2 focus:ring-indigo-600/15 transition"
                   />
                 </div>
+                <FieldError name="name" errors={fieldErrors} />
               </div>
 
               <div>
@@ -292,6 +277,9 @@ export default function ProfilePage() {
                   <AtSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     id="profile-username"
+                    disabled={saving}
+                    aria-invalid={Boolean(fieldErrors.username?.length)}
+                    aria-describedby={fieldErrors.username?.length ? "username-error" : undefined}
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
@@ -299,6 +287,7 @@ export default function ProfilePage() {
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm focus:bg-white dark:focus:bg-slate-800 focus:border-[#4338CA] focus:outline-none focus:ring-2 focus:ring-indigo-600/15 transition"
                   />
                 </div>
+                <FieldError name="username" errors={fieldErrors} />
               </div>
 
               <div>
@@ -312,6 +301,9 @@ export default function ProfilePage() {
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     id="profile-gmail"
+                    disabled={saving}
+                    aria-invalid={Boolean(fieldErrors.email?.length)}
+                    aria-describedby={fieldErrors.email?.length ? "email-error" : undefined}
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -319,6 +311,7 @@ export default function ProfilePage() {
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 pl-10 pr-3.5 py-2.5 text-sm focus:bg-white dark:focus:bg-slate-800 focus:border-[#4338CA] focus:outline-none focus:ring-2 focus:ring-indigo-600/15 transition"
                   />
                 </div>
+                <FieldError name="email" errors={fieldErrors} />
               </div>
             </div>
 
@@ -342,5 +335,16 @@ export default function ProfilePage() {
         </div>
       </div>
     </div>
+  );
+}
+
+function FieldError({ name, errors }: { name: string; errors: Record<string, string[]> }) {
+  const messages = errors[name];
+  if (!messages?.length) return null;
+
+  return (
+    <p id={`${name}-error`} className="mt-1 text-xs text-rose-600 dark:text-rose-300">
+      {messages.join(" ")}
+    </p>
   );
 }

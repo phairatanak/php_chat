@@ -19,7 +19,9 @@ export interface Message {
   senderName?: string;
   senderAvatar?: string;
   content: string;
+  images?: { id: string }[];
   timestamp: string;
+  createdAt?: string;
   dateGroup?: string;
   isOwn?: boolean;
   readStatus?: "sent" | "delivered" | "read";
@@ -30,10 +32,12 @@ export interface Conversation {
   type: ConversationType;
   title: string;
   subtitle?: string;
+  memberCount?: number;
   avatar?: string;
   initials?: string;
   status?: UserStatus;
   lastMessage: string;
+  lastMessageId?: string;
   lastMessageTime: string;
   unreadCount: number;
   isUnread?: boolean;

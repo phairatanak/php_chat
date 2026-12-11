@@ -8,7 +8,7 @@ import {
   MessageCircle,
   Users,
   Search,
-  Settings,
+  UserRound,
   Moon,
   Sun,
   LogOut,
@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { User } from "@/types/chat";
 
-export type NavSection = "all" | "private" | "groups" | "search" | "settings";
+export type NavSection = "all" | "private" | "groups" | "search";
 
 interface SidebarNavProps {
   currentUser: User;
@@ -184,16 +184,16 @@ export default function SidebarNav({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => handleNavClick("settings")}
-              className={navClass(navSection === "settings")}
+            <Link
+              href="/profile"
+              onClick={() => onCloseMobile?.()}
+              className={navClass(false)}
             >
               <span className="flex items-center gap-2.5">
-                <Settings className="w-4 h-4" />
-                <span>Settings</span>
+                <UserRound className="w-4 h-4" />
+                <span>Profile</span>
               </span>
-            </button>
+            </Link>
           </nav>
         </div>
 

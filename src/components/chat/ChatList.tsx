@@ -15,6 +15,7 @@ interface ChatListProps {
   onFilterChange: (tab: FilterTab) => void;
   onSelectConversation: (id: string) => void;
   onNewConversation: () => void;
+  paginationFooter?: React.ReactNode;
 }
 
 export default function ChatList({
@@ -26,6 +27,7 @@ export default function ChatList({
   onFilterChange,
   onSelectConversation,
   onNewConversation,
+  paginationFooter,
 }: ChatListProps) {
   const statusDotColor = (status?: Conversation["status"]) => {
     if (status === "online") return "bg-emerald-500";
@@ -163,7 +165,7 @@ export default function ChatList({
                     </p>
 
                     {conv.unreadCount > 0 && (
-                      <span className="w-5 h-5 rounded-full bg-[#4338CA] text-white text-[11px] font-semibold flex items-center justify-center shrink-0 tabular-nums">
+                      <span aria-label={`${conv.unreadCount} unread ${conv.unreadCount === 1 ? "message" : "messages"}`} className="w-5 h-5 rounded-full bg-[#4338CA] text-white text-[11px] font-semibold flex items-center justify-center shrink-0 tabular-nums">
                         {conv.unreadCount}
                       </span>
                     )}
@@ -174,6 +176,7 @@ export default function ChatList({
           })
         )}
       </div>
+      {paginationFooter}
     </section>
   );
 }
